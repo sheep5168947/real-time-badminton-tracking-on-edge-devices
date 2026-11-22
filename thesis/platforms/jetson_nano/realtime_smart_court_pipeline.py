@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from collections import deque
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 from typing import Dict, List, Optional, Tuple, Union
 
 # Ensure repository root is in sys.path
@@ -60,6 +60,10 @@ from thesis.platforms.jetson_nano.trajectory_3d.ballistic_solver_3d import (
     BallisticSolver3D,
     Trajectory3DResult,
 )
+from thesis.platforms.jetson_nano.runtime.match_event_fsm import (
+    MatchEventFSM,
+    MatchEventState,
+)
 
 
 class RealtimeSmartCourtPipeline:
@@ -76,6 +80,7 @@ class RealtimeSmartCourtPipeline:
         is_singles: bool = True,
         target_fps: float = 30.0,
         queue_size: int = 15,
+        display_mode: str = "none",
         preset_corners: Optional[List[Tuple[float, float]]] = None,
     ):
         self.video_source = video_source
@@ -86,11 +91,16 @@ class RealtimeSmartCourtPipeline:
         self.target_fps = target_fps
         self.frame_interval = 1.0 / target_fps
         self.queue_size = queue_size
+        self.display_mode = display_mode.lower()
         self.preset_corners = preset_corners
+
+        # Event-Driven Game Phase FSM
+        self.fsm = MatchEventFSM()
 
         # Threading infrastructure
         self.frame_queue: Queue = Queue(maxsize=self.queue_size)
         self.writer_queue: Queue = Queue(maxsize=1000)
+        self.display_queue: Queue = Queue(maxsize=2)
         self.stop_event = threading.Event()
         self.dropped_frames = 0
         self.total_ingested_frames = 0
@@ -228,7 +238,7 @@ class RealtimeSmartCourtPipeline:
             if not ret:
                 break
 
-            item = (fid, frame)
+            item = (fid, frame.copy())
             if self.frame_queue.full():
                 self.dropped_frames += 1
                 try:
@@ -278,6 +288,35 @@ class RealtimeSmartCourtPipeline:
 
         writer.release()
         print(f"[RECORDER] Asynchronous video encoding completed. Frames written: {frames_written}")
+
+    def _display_thread(self) -> None:
+        """
+        Asynchronous on-screen GUI rendering thread for HDMI-0 full-screen or desktop window.
+        Decoupled from inference consumer to ensure hardware queue latency stays under 33 ms.
+        """
+        win_name = "Smart Badminton Edge Assistant (10W MAXN)"
+        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+        if self.display_mode == "hdmi":
+            cv2.setWindowProperty(win_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+
+        while not self.stop_event.is_set():
+            try:
+                frame_item = self.display_queue.get(timeout=0.1)
+            except Empty:
+                continue
+
+            if frame_item is None:
+                break
+
+            cv2.imshow(win_name, frame_item)
+            key = cv2.waitKey(1) & 0xFF
+            if key == 27 or key == ord('q'):
+                print("[DISPLAY] User requested termination via keyboard.")
+                self.stop_event.set()
+                break
+
+        cv2.destroyAllWindows()
+        print("[DISPLAY] Display window closed successfully.")
 
     def _render_live_hud(
         self,
@@ -330,25 +369,24 @@ class RealtimeSmartCourtPipeline:
             cv2.line(frame, (cx, cy + 10), (cx, cy + 18), (0, 0, 255), 2)
 
         # -------------------------------------------------------------
-        # 3. Top Edge Telemetry Header Bar (Slice blending)
+        # 3. Top Edge Telemetry Header Bar (Solid dark banner)
         # -------------------------------------------------------------
-        sub_top = frame[0:75, :].copy()
-        cv2.rectangle(sub_top, (0, 0), (w, 75), (15, 23, 42), -1)
-        frame[0:75, :] = cv2.addWeighted(sub_top, 0.78, frame[0:75, :], 0.22, 0)
+        cv2.rectangle(frame, (0, 0), (w, 66), (15, 23, 42), -1)
+        cv2.line(frame, (0, 66), (w, 66), (56, 189, 248), 1)
 
         # Device & Status Text
-        cv2.putText(frame, "NVIDIA JETSON NANO 4GB (10W MAXN)", (20, 28),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.75, (56, 189, 248), 2, cv2.LINE_AA)
+        cv2.putText(frame, "NVIDIA JETSON NANO 4GB (10W MAXN)", (20, 26),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.70, (56, 189, 248), 2)
 
-        # Engine Mode Indicator
-        mode_color = (52, 211, 153) if "TRACK" in tracker_mode else (251, 191, 36)
-        cv2.putText(frame, f"PIPELINE: [{tracker_mode}]", (20, 58),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.65, mode_color, 2, cv2.LINE_AA)
+        # Event-Driven Game Phase Badge
+        badge_text, badge_color = self.fsm.get_hud_state_label()
+        cv2.putText(frame, f"EVENT: [{badge_text}]", (20, 52),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, badge_color, 2)
 
         # Performance Metrics: FPS | Latency | Queue Drops
         metrics_str = f"Real-Time: {instantaneous_fps:.1f} FPS  |  Latency: {latency_ms:.1f} ms  |  Queue Drops: {self.dropped_frames}"
-        cv2.putText(frame, metrics_str, (w - 740, 44),
-                    cv2.FONT_HERSHEY_DUPLEX, 0.70, (248, 250, 252), 2, cv2.LINE_AA)
+        cv2.putText(frame, metrics_str, (w - 740, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (248, 250, 252), 2)
 
         # -------------------------------------------------------------
         # 4. 3D Ballistic Velocity & Contact Height Card (Top-Right)
@@ -357,21 +395,17 @@ class RealtimeSmartCourtPipeline:
             self.smash_display_countdown -= 1
             card_w, card_h = 340, 70
             card_x = w - card_w - 20
-            card_y = 85
+            card_y = 80
 
-            sub_card = frame[card_y:card_y + card_h, card_x:card_x + card_w].copy()
-            cv2.rectangle(sub_card, (0, 0), (card_w, card_h), (24, 24, 27), -1)
-            frame[card_y:card_y + card_h, card_x:card_x + card_w] = cv2.addWeighted(
-                sub_card, 0.85, frame[card_y:card_y + card_h, card_x:card_x + card_w], 0.15, 0
-            )
+            cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (24, 24, 27), -1)
             cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (56, 189, 248), 2)
 
             speed_text = f"SMASH SPEED: {self.active_smash_speed_kmh:.1f} km/h"
             height_text = f"CONTACT HEIGHT: {self.active_contact_height_m:.2f} m"
-            cv2.putText(frame, speed_text, (card_x + 15, card_y + 30),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
-            cv2.putText(frame, height_text, (card_x + 15, card_y + 56),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.60, (56, 189, 248), 1, cv2.LINE_AA)
+            cv2.putText(frame, speed_text, (card_x + 15, card_y + 28),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+            cv2.putText(frame, height_text, (card_x + 15, card_y + 54),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.60, (56, 189, 248), 2)
 
         # -------------------------------------------------------------
         # 5. Hawk-Eye Landing Call Banner (Lower Third)
@@ -389,20 +423,16 @@ class RealtimeSmartCourtPipeline:
             bg_color = (22, 101, 52) if is_in else (153, 27, 27)     # Green vs Red
             border_color = (74, 222, 128) if is_in else (248, 113, 113)
 
-            sub_banner = frame[banner_y:banner_y + banner_h, banner_x:banner_x + banner_w].copy()
-            cv2.rectangle(sub_banner, (0, 0), (banner_w, banner_h), bg_color, -1)
-            frame[banner_y:banner_y + banner_h, banner_x:banner_x + banner_w] = cv2.addWeighted(
-                sub_banner, 0.90, frame[banner_y:banner_y + banner_h, banner_x:banner_x + banner_w], 0.10, 0
-            )
+            cv2.rectangle(frame, (banner_x, banner_y), (banner_x + banner_w, banner_y + banner_h), bg_color, -1)
             cv2.rectangle(frame, (banner_x, banner_y), (banner_x + banner_w, banner_y + banner_h), border_color, 3)
 
             # Prominent Callout Text
             call_text = f"HAWK-EYE DECISION: {dec.decision}"
             margin_text = f"MARGIN: {dec.margin_cm:+.1f} cm ({dec.nearest_line})"
             cv2.putText(frame, call_text, (banner_x + 25, banner_y + 40),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2)
             cv2.putText(frame, margin_text, (banner_x + 360, banner_y + 40),
-                        cv2.FONT_HERSHEY_DUPLEX, 0.65, (240, 240, 240), 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.65, (240, 240, 240), 2)
 
             # Draw landing impact point on the court floor
             lu, lv = int(dec.pixel_u), int(dec.pixel_v)
@@ -428,6 +458,12 @@ class RealtimeSmartCourtPipeline:
         # Step 2: Setup asynchronous background video recorder
         recorder = threading.Thread(target=self._writer_thread, daemon=True)
         recorder.start()
+
+        # Step 2b: Setup asynchronous on-screen HDMI / Window Display
+        displayer = None
+        if self.display_mode in ("hdmi", "window"):
+            displayer = threading.Thread(target=self._display_thread, daemon=True)
+            displayer.start()
 
         # Step 3: Launch producer thread
         producer = threading.Thread(target=self._producer_thread, daemon=True)
@@ -456,6 +492,8 @@ class RealtimeSmartCourtPipeline:
             # Execute Hierarchical Edge Tracking
             telemetry = self.tracker.process_frame(cur_frame, frame_id=cur_fid)
             pred_pt = None
+            decision = None
+            res_3d = None
             tracker_mode = "SEARCH_LOST"
 
             if telemetry is not None:
@@ -506,11 +544,23 @@ class RealtimeSmartCourtPipeline:
             avg_dt = sum(window_times) / len(window_times) if window_times else self.frame_interval
             instantaneous_fps = 1.0 / avg_dt if avg_dt > 0 else self.target_fps
 
-            # Render Live HUD onto Frame
-            self._render_live_hud(cur_frame, pred_pt, tracker_mode, latency_ms, instantaneous_fps)
+            # Update Event-Driven Match FSM
+            self.fsm.update(mid_fid if telemetry is not None else cur_fid, pred_pt, landing_decision=decision, trajectory_3d=res_3d)
+
+            # Render Live HUD onto an isolated frame buffer for display and recording
+            hud_frame = cur_frame.copy()
+            self._render_live_hud(hud_frame, pred_pt, tracker_mode, latency_ms, instantaneous_fps)
 
             # Direct Real-Time Video Push to Async Recorder Queue (0.01 ms)
-            self.writer_queue.put(cur_frame)
+            self.writer_queue.put(hud_frame)
+
+            # Non-blocking Push to Async Display Queue
+            if self.display_mode in ("hdmi", "window"):
+                try:
+                    self.display_queue.put_nowait(hud_frame)
+                except Full:
+                    pass
+
             processed_count += 1
             self.total_processed_frames = processed_count
 
@@ -523,6 +573,9 @@ class RealtimeSmartCourtPipeline:
         producer.join()
         self.writer_queue.put(None)
         recorder.join()
+        if displayer is not None:
+            self.display_queue.put(None)
+            displayer.join()
         total_time = time.perf_counter() - t_pipeline_start
         overall_fps = processed_count / total_time if total_time > 0 else 0.0
         avg_latency = np.mean(self.latencies_ms) if self.latencies_ms else 0.0
@@ -557,6 +610,8 @@ def parse_args():
                         help="Camera ingestion queue depth")
     parser.add_argument("--corners", type=str, default="113,683,1166,683,846,237,433,237",
                         help="Preset 4 court corners in order: near_left, near_right, far_right, far_left")
+    parser.add_argument("--display", type=str, default="none", choices=["none", "hdmi", "window"],
+                        help="Display mode: 'none' (headless), 'hdmi' (fullscreen on HDMI-0), 'window' (windowed)")
     return parser.parse_args()
 
 
@@ -582,6 +637,7 @@ if __name__ == "__main__":
         is_singles=args.is_singles,
         target_fps=args.fps,
         queue_size=args.queue_size,
+        display_mode=args.display,
         preset_corners=preset_corners,
     )
     pipeline.run()
