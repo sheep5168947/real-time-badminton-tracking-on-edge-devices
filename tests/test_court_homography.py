@@ -241,6 +241,62 @@ class TestCourtHomography(unittest.TestCase):
         self.assertIsNotNone(homography)
         self.assertEqual(homography.H.shape, (3, 3))
 
+    def test_realtime_landing_judge_settle_and_overlay(self):
+        """Verify real-time landing judge triggers on trajectory settle and renders HUD."""
+        from thesis.platforms.jetson_nano.homography.landing_judge import RealTimeLandingJudge
+
+        judge = RealTimeLandingJudge(
+            homography=self.canonical_homography,
+            is_singles=True,
+            settle_window_size=4,
+            max_settle_displacement_px=5.0,
+        )
+
+        # Ingest flying trajectory towards center of court
+        flying_stream = [
+            (10, (640.0, 300.0)),
+            (11, (640.0, 350.0)),
+            (12, (640.0, 400.0)),
+            (13, (640.0, 450.0)),
+        ]
+        for f_idx, pt in flying_stream:
+            dec = judge.update(f_idx, pt)
+            self.assertIsNone(dec)
+
+        # Ingest settled points at (640, 450)
+        settle_stream = [
+            (14, (640.5, 450.2)),
+            (15, (640.2, 450.1)),
+            (16, (640.1, 450.0)),
+            (17, (640.0, 450.0)),
+        ]
+        decision = None
+        for f_idx, pt in settle_stream:
+            dec = judge.update(f_idx, pt)
+            if dec is not None:
+                decision = dec
+
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.decision, "IN")
+        self.assertGreater(decision.margin_cm, 50.0)
+        self.assertLess(decision.evaluation_latency_ms, 5.0)  # Sub-millisecond on modern CPU
+
+        # Further updates should not trigger new decision until reset
+        subsequent_dec = judge.update(18, (640.0, 450.0))
+        self.assertIsNone(subsequent_dec)
+
+        # Test overlay rendering
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        rendered = judge.render_overlay(dummy_frame, decision)
+        self.assertEqual(rendered.shape, (720, 1280, 3))
+        # Verify rendered image has non-zero pixels from HUD banner
+        self.assertGreater(np.sum(rendered), 0)
+
+        # Test reset
+        judge.reset()
+        self.assertFalse(judge.landing_decided)
+        self.assertIsNone(judge.last_decision)
+
 
 if __name__ == "__main__":
     unittest.main()

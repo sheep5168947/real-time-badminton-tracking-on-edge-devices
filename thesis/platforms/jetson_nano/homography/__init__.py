@@ -3,7 +3,8 @@
 Jetson Nano Smart Court Homography Package
 ==========================================
 Provides standard BWF court geometry definitions, homography mapping,
-metric landing position reconstruction, and automated court boundary detection.
+metric landing position reconstruction, automated court boundary detection,
+and online real-time landing judgment.
 
 Zero emojis. Strict academic standards.
 """
@@ -26,6 +27,10 @@ from thesis.platforms.jetson_nano.homography.auto_court_detector import (
     AutoCourtDetector,
     CourtDetectorConfig,
 )
+from thesis.platforms.jetson_nano.homography.landing_judge import (
+    LandingDecision,
+    RealTimeLandingJudge,
+)
 
 __all__ = [
     "COURT_LENGTH",
@@ -40,4 +45,6 @@ __all__ = [
     "CourtHomography",
     "AutoCourtDetector",
     "CourtDetectorConfig",
+    "LandingDecision",
+    "RealTimeLandingJudge",
 ]
