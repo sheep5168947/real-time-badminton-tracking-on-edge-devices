@@ -34,6 +34,11 @@ The maintained workspace uses Python 3.11. Do not reinstall, replace, or downgra
 
 Read only the files needed for the task.
 
+## Code Quality & Repository Hygiene
+- **Zero Emojis**: Strictly no emojis in code, comments, docstrings, logger messages, print statements, or test assertions.
+- **Purge Obsolete Test Code**: Clean up temporary scratch test scripts or dead test files immediately. Keep tests lean and focused on contracts.
+- **Empirical Integrity**: Never tamper with benchmark CSVs, JSONs, or metrics. Never fabricate video demonstrations or hardcode tracking coordinates. All real-time edge metrics must originate from genuine physical Jetson Nano runs.
+
 Preferred inspection targets:
 
 - Source code under `tracknet/`.
