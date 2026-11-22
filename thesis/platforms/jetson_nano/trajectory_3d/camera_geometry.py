@@ -101,7 +101,8 @@ class CameraPose:
         self.altitude_m = float(self.optical_center[2])
 
         # Precompute inverted matrices for microsecond ray casting
-        self.K_inv = np.linalg.inv(intrinsics.K)
+        ret, k_inv = cv2.invert(intrinsics.K, flags=cv2.DECOMP_LU)
+        self.K_inv = k_inv if ret != 0.0 else np.linalg.inv(intrinsics.K)
         self.R_inv = self.R.T
 
     def project_3d_to_pixel(self, X: float, Y: float, Z: float) -> Tuple[float, float]:
