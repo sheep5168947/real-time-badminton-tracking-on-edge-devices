@@ -218,7 +218,7 @@ class MatchEventFSM:
             if self.active_landing and self.active_landing.decision == "IN":
                 return "HAWK-EYE: IN", (74, 222, 128)                # Bright green
             else:
-                return "HAWK-EYE: OUT", (248, 113, 113)              # Coral red
+                return "HAWK-EYE: OUT", (70, 70, 240)               # Crimson red (BGR)
         elif self.state == MatchEventState.RALLY_CONCLUDED:
             return "RALLY CONCLUDED", (251, 191, 36)                 # Amber gold
         return "IDLE", (148, 163, 184)

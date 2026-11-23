@@ -315,6 +315,12 @@ class AutoCourtDetector:
 
         try:
             homography = CourtHomography.from_four_corners(corners, court_type=court_type)
+            homography.detected_image_points = {
+                "NEAR_LEFT_DOUBLES_CORNER": near_left,
+                "NEAR_RIGHT_DOUBLES_CORNER": near_right,
+                "FAR_RIGHT_DOUBLES_CORNER": far_right,
+                "FAR_LEFT_DOUBLES_CORNER": far_left,
+            }
             return homography
         except Exception:
             return None

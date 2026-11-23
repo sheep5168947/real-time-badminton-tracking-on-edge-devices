@@ -172,6 +172,12 @@ class BallisticSolver3D:
             s_min = 5.0
             s_max = 20.0
 
+        # Enforce physical elevation boundary: contact height must be above ground (Z >= 0.5m)
+        if d0[2] < -1e-4:
+            s_ceiling = (0.5 - orig0[2]) / d0[2]
+            if s_ceiling > s_min:
+                s_max = min(s_max, s_ceiling)
+
         def evaluate_s0(s0: float) -> Tuple[float, np.ndarray, np.ndarray, np.ndarray]:
             p0 = orig0 + s0 * d0
             v0, pos_fwd, vel_fwd = self.solve_boundary_velocity(p0, p_land, num_intervals)

@@ -431,12 +431,12 @@ class RealtimeSmartCourtPipeline:
 
             banner_h = 60
             banner_y = h - banner_h - 25
-            banner_w = 640
+            banner_w = 760
             banner_x = (w - banner_w) // 2
 
             is_in = (dec.decision == "IN")
-            bg_color = (22, 101, 52) if is_in else (153, 27, 27)     # Green vs Red
-            border_color = (74, 222, 128) if is_in else (248, 113, 113)
+            bg_color = (22, 101, 52) if is_in else (20, 20, 150)        # Green vs Deep Red in BGR
+            border_color = (74, 222, 128) if is_in else (60, 60, 240)   # Bright Green vs Crimson Red in BGR
 
             cv2.rectangle(frame, (banner_x, banner_y), (banner_x + banner_w, banner_y + banner_h), bg_color, -1)
             cv2.rectangle(frame, (banner_x, banner_y), (banner_x + banner_w, banner_y + banner_h), border_color, 3)
@@ -445,8 +445,8 @@ class RealtimeSmartCourtPipeline:
             call_text = f"HAWK-EYE DECISION: {dec.decision}"
             margin_text = f"MARGIN: {dec.margin_cm:+.1f} cm ({dec.nearest_line})"
             cv2.putText(frame, call_text, (banner_x + 25, banner_y + 40),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2)
-            cv2.putText(frame, margin_text, (banner_x + 360, banner_y + 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.80, (255, 255, 255), 2)
+            cv2.putText(frame, margin_text, (banner_x + 400, banner_y + 40),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.65, (240, 240, 240), 2)
 
             # Draw landing impact point on the court floor
@@ -637,8 +637,9 @@ def parse_args():
                         help="Target camera ingestion FPS")
     parser.add_argument("--queue_size", type=int, default=15,
                         help="Camera ingestion queue depth")
-    parser.add_argument("--corners", type=str, default="113,683,1166,683,846,237,433,237",
-                        help="Preset 4 court corners in order: near_left, near_right, far_right, far_left")
+    parser.add_argument("--corners", type=str, default=None,
+                        help="Optional preset 4 court corners in order: near_left, near_right, far_right, far_left. "
+                             "If omitted (default), AutoCourtDetector will calibrate automatically from frame 0.")
     parser.add_argument("--display", type=str, default="none", choices=["none", "hdmi", "window"],
                         help="Display mode: 'none' (headless), 'hdmi' (fullscreen on HDMI-0), 'window' (windowed)")
     parser.add_argument("--hold", type=float, default=0.0,
