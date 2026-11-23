@@ -81,6 +81,8 @@ class RealtimeSmartCourtPipeline:
         target_fps: float = 30.0,
         queue_size: int = 15,
         display_mode: str = "none",
+        hold_sec: float = 0.0,
+        start_delay: float = 0.0,
         preset_corners: Optional[List[Tuple[float, float]]] = None,
     ):
         self.video_source = video_source
@@ -92,6 +94,8 @@ class RealtimeSmartCourtPipeline:
         self.frame_interval = 1.0 / target_fps
         self.queue_size = queue_size
         self.display_mode = display_mode.lower()
+        self.hold_sec = hold_sec
+        self.start_delay = start_delay
         self.preset_corners = preset_corners
 
         # Event-Driven Game Phase FSM
@@ -299,6 +303,7 @@ class RealtimeSmartCourtPipeline:
         if self.display_mode == "hdmi":
             cv2.setWindowProperty(win_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
+        last_frame = None
         while not self.stop_event.is_set():
             try:
                 frame_item = self.display_queue.get(timeout=0.1)
@@ -308,12 +313,22 @@ class RealtimeSmartCourtPipeline:
             if frame_item is None:
                 break
 
+            last_frame = frame_item
             cv2.imshow(win_name, frame_item)
             key = cv2.waitKey(1) & 0xFF
             if key == 27 or key == ord('q'):
                 print("[DISPLAY] User requested termination via keyboard.")
                 self.stop_event.set()
                 break
+
+        if self.hold_sec > 0 and last_frame is not None and not self.stop_event.is_set():
+            print(f"[DISPLAY] Holding final frame on screen for {self.hold_sec:.1f} seconds...")
+            t_hold_start = time.perf_counter()
+            while time.perf_counter() - t_hold_start < self.hold_sec and not self.stop_event.is_set():
+                cv2.imshow(win_name, last_frame)
+                key = cv2.waitKey(100) & 0xFF
+                if key == 27 or key == ord('q'):
+                    break
 
         cv2.destroyAllWindows()
         print("[DISPLAY] Display window closed successfully.")
@@ -464,6 +479,20 @@ class RealtimeSmartCourtPipeline:
         if self.display_mode in ("hdmi", "window"):
             displayer = threading.Thread(target=self._display_thread, daemon=True)
             displayer.start()
+            if self.start_delay > 0:
+                preview_frame = frame0.copy()
+                cv2.rectangle(preview_frame, (0, 0), (w, 66), (15, 23, 42), -1)
+                cv2.line(preview_frame, (0, 66), (w, 66), (56, 189, 248), 1)
+                cv2.putText(preview_frame, "NVIDIA JETSON NANO 4GB (10W MAXN)", (20, 26),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.70, (56, 189, 248), 2)
+                cv2.putText(preview_frame, "PREPARING PLAYBACK...", (20, 52),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (234, 179, 8), 2)
+                try:
+                    self.display_queue.put_nowait(preview_frame)
+                except Full:
+                    pass
+                print(f"[PIPELINE] Holding screen preview for {self.start_delay:.1f}s before streaming begins...")
+                time.sleep(self.start_delay)
 
         # Step 3: Launch producer thread
         producer = threading.Thread(target=self._producer_thread, daemon=True)
@@ -612,6 +641,10 @@ def parse_args():
                         help="Preset 4 court corners in order: near_left, near_right, far_right, far_left")
     parser.add_argument("--display", type=str, default="none", choices=["none", "hdmi", "window"],
                         help="Display mode: 'none' (headless), 'hdmi' (fullscreen on HDMI-0), 'window' (windowed)")
+    parser.add_argument("--hold", type=float, default=0.0,
+                        help="Hold final frame on screen for N seconds after video concludes")
+    parser.add_argument("--start_delay", type=float, default=0.0,
+                        help="Delay in seconds before streaming ingestion begins to allow viewer preparation")
     return parser.parse_args()
 
 
@@ -638,6 +671,8 @@ if __name__ == "__main__":
         target_fps=args.fps,
         queue_size=args.queue_size,
         display_mode=args.display,
+        hold_sec=args.hold,
+        start_delay=args.start_delay,
         preset_corners=preset_corners,
     )
     pipeline.run()
