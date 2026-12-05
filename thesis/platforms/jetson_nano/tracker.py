@@ -173,6 +173,7 @@ class HierarchicalEdgeTracker:
                  max_miss=2,
                  jump_gate=50.0,
                  smash_speed_thresh=60.0,
+                 enable_smash_expansion=False,
                  adaptive_rescue=False,
                  vel_comp=0.062,
                  stationary_frames_thresh=9,
@@ -185,6 +186,7 @@ class HierarchicalEdgeTracker:
         self.max_miss = int(max_miss)
         self.jump_gate = float(jump_gate)
         self.smash_speed_thresh = float(smash_speed_thresh)
+        self.enable_smash_expansion = bool(enable_smash_expansion)
         self.adaptive_rescue = bool(adaptive_rescue)
         self.vel_comp = float(vel_comp)
         self.stationary_frames_thresh = int(stationary_frames_thresh)
@@ -301,9 +303,9 @@ class HierarchicalEdgeTracker:
                 crop_cx = self.last_x
                 crop_cy = self.last_y
                 
-            # Mechanism A: High-Velocity Smash Dynamic ROI Expansion
-            # When speed > smash_speed_thresh, expand crop radius from 64 (128x128) to 80 (160x160)
-            if speed > self.smash_speed_thresh:
+            # Mechanism A: High-Velocity Smash Dynamic ROI Expansion (disabled by default after bracketing)
+            # When enabled and speed > smash_speed_thresh, expand crop radius from 64 (128x128) to 80 (160x160)
+            if self.enable_smash_expansion and speed > self.smash_speed_thresh:
                 crop_r = 80
                 gate = max(self.jump_gate * 1.5, speed * 1.6)
             else:
