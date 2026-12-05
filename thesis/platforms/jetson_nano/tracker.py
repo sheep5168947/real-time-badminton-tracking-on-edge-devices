@@ -168,13 +168,14 @@ class HierarchicalEdgeTracker:
                  engine_128_path="weights/miniroi_128x128_augmented.engine",
                  engine_256_path="weights/miniroi_256x144_augmented.engine",
                  t_track=0.20,
-                 t_coarse=0.14,
-                 t_verify=0.35,
+                 t_coarse=0.02,
+                 t_verify=0.375,
                  max_miss=2,
                  jump_gate=50.0,
-                 smash_speed_thresh=20.0,
-                 adaptive_rescue=True,
-                 vel_comp=0.28,
+                 smash_speed_thresh=60.0,
+                 adaptive_rescue=False,
+                 vel_comp=0.062,
+                 stationary_frames_thresh=9,
                  require_ver=True,
                  confirm_rescue=True):
         
@@ -186,6 +187,7 @@ class HierarchicalEdgeTracker:
         self.smash_speed_thresh = float(smash_speed_thresh)
         self.adaptive_rescue = bool(adaptive_rescue)
         self.vel_comp = float(vel_comp)
+        self.stationary_frames_thresh = int(stationary_frames_thresh)
         self.require_ver = bool(require_ver)
         self.confirm_rescue = bool(confirm_rescue)
         
@@ -342,7 +344,7 @@ class HierarchicalEdgeTracker:
                     self.is_stationary = False
                     
                 # Terminate tracking if motionless on floor (dead ball)
-                if self.stationary_frames >= 4:
+                if self.stationary_frames >= self.stationary_frames_thresh:
                     self.is_lost = True
                     self.is_stationary = True
                     self.tentative = None
