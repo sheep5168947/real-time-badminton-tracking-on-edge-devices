@@ -54,10 +54,13 @@ class ConfigurableBracketingTracker(HierarchicalEdgeTracker):
         vel_comp=0.28,
         stationary_frames_thresh=4,
         enable_global_rescue=True,
+        enable_secondary_ver=True,
+        enable_motion_check=True,
         enable_pmr_fallback=True,
         enable_smash_expansion=False,
         enable_reversal_damping=False,
         enable_static_fsm=False,
+        motion_mask_thresh=0,
         max_miss=2,
         jump_gate=50.0,
     ):
@@ -69,16 +72,17 @@ class ConfigurableBracketingTracker(HierarchicalEdgeTracker):
             t_verify=t_verify,
             max_miss=max_miss,
             jump_gate=jump_gate,
-            smash_speed_thresh=smash_speed_thresh,
-            adaptive_rescue=enable_pmr_fallback,
             vel_comp=vel_comp,
-            require_ver=True,
-            confirm_rescue=True,
+            stationary_frames_thresh=stationary_frames_thresh,
+            motion_mask_thresh=motion_mask_thresh,
+            confirm_rescue=enable_motion_check,
         )
         self.pmr_thresh = float(pmr_thresh)
         self.pmr_floor = float(pmr_floor)
-        self.stationary_frames_thresh = int(stationary_frames_thresh)
+        self.smash_speed_thresh = float(smash_speed_thresh)
+        self.adaptive_rescue = bool(enable_pmr_fallback)
         self.enable_global_rescue = bool(enable_global_rescue)
+        self.enable_secondary_ver = bool(enable_secondary_ver)
         self.enable_smash_expansion = bool(enable_smash_expansion)
         self.enable_reversal_damping = bool(enable_reversal_damping)
         self.enable_static_fsm = bool(enable_static_fsm)
@@ -104,6 +108,8 @@ class ConfigurableBracketingTracker(HierarchicalEdgeTracker):
         r_new = cv2.resize(frame_orig, (256, 144), interpolation=cv2.INTER_LINEAR)
         cur_slot = self.resized_slots[self.slot_idx % 3]
         cur_slot[:] = np.transpose(r_new, (2, 0, 1)) * self.norm_scale
+        if self.motion_mask_thresh > 0:
+            self.gray_slots[self.slot_idx % 3][:] = cv2.cvtColor(r_new, cv2.COLOR_BGR2GRAY)
         self.slot_idx += 1
         self.num_cached += 1
 
@@ -169,6 +175,7 @@ class ConfigurableBracketingTracker(HierarchicalEdgeTracker):
                     disp = math.hypot(new_vx, new_vy)
                     if disp < 1.5:
                         self.stationary_frames += 1
+                        self.is_stationary = True
                     else:
                         self.stationary_frames = 0
                         self.is_stationary = False
@@ -177,15 +184,14 @@ class ConfigurableBracketingTracker(HierarchicalEdgeTracker):
                         self.is_lost = True
                         self.is_stationary = True
                         self.tentative = None
-                        self.kf = None
                         self.vx, self.vy = 0.0, 0.0
                         local_success = False
                     else:
-                        # Module 6: Kinematic Reversal Damping
+                        # Module 6: Kinematic Reversal Damping & Stationary Hold freeze
                         v_dot = (new_vx * self.vx + new_vy * self.vy)
-                        eff_comp = 0.0 if (self.enable_reversal_damping and v_dot < 0) else self.vel_comp
-                        self.vx = new_vx
-                        self.vy = new_vy
+                        eff_comp = 0.0 if (self.is_stationary or (self.enable_reversal_damping and v_dot < 0)) else self.vel_comp
+                        self.vx = 0.0 if self.is_stationary else new_vx
+                        self.vy = 0.0 if self.is_stationary else new_vy
                         self.last_x = dx
                         self.last_y = dy
                         self.tentative = None
@@ -226,6 +232,11 @@ class ConfigurableBracketingTracker(HierarchicalEdgeTracker):
                 self.buf_256[0, 6:9] = self.resized_slots[(self.slot_idx - 1) % 3]
 
                 out_256 = self.trt_256.infer(self.buf_256).squeeze()
+                if self.motion_mask_thresh > 0:
+                    g_prev = self.gray_slots[(self.slot_idx - 3) % 3]
+                    g_mid = self.gray_slots[(self.slot_idx - 2) % 3]
+                    diff_256 = cv2.absdiff(g_mid, g_prev)
+                    out_256 = out_256 * (diff_256 > self.motion_mask_thresh)
                 gx, gy, conf_coarse = fast_argmax(out_256)
                 sgx, sgy = subpixel_centroid(out_256, gx, gy, win=2)
                 engine_str = "128+256" if not self.is_lost else "256x144"
@@ -243,25 +254,32 @@ class ConfigurableBracketingTracker(HierarchicalEdgeTracker):
                     cand_x = float(sgx) * 2.0
                     cand_y = float(sgy) * 2.0
 
-                    v0, _ = robust_crop(self.frame_buffer[0], cand_x, cand_y, 64, 128)
-                    v1, _ = robust_crop(self.frame_buffer[1], cand_x, cand_y, 64, 128)
-                    v2, _ = robust_crop(self.frame_buffer[2], cand_x, cand_y, 64, 128)
-
-                    self.buf_128[0, 0:3] = np.transpose(v0, (2, 0, 1)) * self.norm_scale
-                    self.buf_128[0, 3:6] = np.transpose(v1, (2, 0, 1)) * self.norm_scale
-                    self.buf_128[0, 6:9] = np.transpose(v2, (2, 0, 1)) * self.norm_scale
-
-                    out_ver = self.trt_128.infer(self.buf_128).squeeze()
-                    vx_loc, vy_loc, conf_ver = fast_argmax(out_ver)
-                    svx, svy = subpixel_centroid(out_ver, vx_loc, vy_loc, win=2)
-                    engine_str += "+128_ver"
-
                     accepted = False
-                    if conf_ver >= self.t_verify:
-                        fine_x = cand_x - 64.0 + float(svx)
-                        fine_y = cand_y - 64.0 + float(svy)
-                        conf_out = conf_ver
-                        mode_str = "INSTANT_RESCUE"
+                    if self.enable_secondary_ver:
+                        v0, _ = robust_crop(self.frame_buffer[0], cand_x, cand_y, 64, 128)
+                        v1, _ = robust_crop(self.frame_buffer[1], cand_x, cand_y, 64, 128)
+                        v2, _ = robust_crop(self.frame_buffer[2], cand_x, cand_y, 64, 128)
+
+                        self.buf_128[0, 0:3] = np.transpose(v0, (2, 0, 1)) * self.norm_scale
+                        self.buf_128[0, 3:6] = np.transpose(v1, (2, 0, 1)) * self.norm_scale
+                        self.buf_128[0, 6:9] = np.transpose(v2, (2, 0, 1)) * self.norm_scale
+
+                        out_ver = self.trt_128.infer(self.buf_128).squeeze()
+                        vx_loc, vy_loc, conf_ver = fast_argmax(out_ver)
+                        svx, svy = subpixel_centroid(out_ver, vx_loc, vy_loc, win=2)
+                        engine_str += "+128_ver"
+
+                        if conf_ver >= self.t_verify:
+                            fine_x = cand_x - 64.0 + float(svx)
+                            fine_y = cand_y - 64.0 + float(svy)
+                            conf_out = conf_ver
+                            mode_str = "INSTANT_RESCUE"
+                            accepted = True
+                    else:
+                        fine_x = cand_x
+                        fine_y = cand_y
+                        conf_out = conf_coarse
+                        mode_str = "COARSE_RESCUE_ONLY"
                         accepted = True
 
                     if accepted:
@@ -410,6 +428,7 @@ def run_realtime_clip(video_path, gt_path, tracker, tolerance=15.0):
     prod_thread.join()
 
     tp = fp = fn = total_visible = 0
+    absent_total = absent_fp = 0
     tp_errors = []
     all_vis_errors = []
 
@@ -434,8 +453,10 @@ def run_realtime_clip(video_path, gt_path, tracker, tolerance=15.0):
             else:
                 fn += 1
         else:
+            absent_total += 1
             if pred is not None:
                 fp += 1
+                absent_fp += 1
 
     return {
         "ingested": stats["ingested"],
@@ -446,6 +467,8 @@ def run_realtime_clip(video_path, gt_path, tracker, tolerance=15.0):
         "fp": fp,
         "fn": fn,
         "total_visible": total_visible,
+        "absent_total": absent_total,
+        "absent_fp": absent_fp,
         "latencies": latencies,
         "tp_errors": tp_errors,
         "all_vis_errors": all_vis_errors,
@@ -472,6 +495,7 @@ def main():
     parser.add_argument("--enable_smash", type=int, default=0)
     parser.add_argument("--enable_reversal", type=int, default=0)
     parser.add_argument("--enable_static_fsm", type=int, default=0)
+    parser.add_argument("--motion_mask_thresh", type=int, default=0)
     parser.add_argument("--tolerance", type=float, default=15.0)
     parser.add_argument("--out_json", default="", help="Optional path to save JSON result")
     args = parser.parse_args()
@@ -499,12 +523,14 @@ def main():
         enable_smash_expansion=bool(args.enable_smash),
         enable_reversal_damping=bool(args.enable_reversal),
         enable_static_fsm=bool(args.enable_static_fsm),
+        motion_mask_thresh=args.motion_mask_thresh,
     )
     tracker.warmup(15)
 
     tot_ingested = tot_dropped = tot_processed = 0
     tot_elapsed = 0.0
     tot_tp = tot_fp = tot_fn = tot_vis = 0
+    tot_abs = tot_abs_fp = 0
     all_lats = []
     all_tp_errs = []
     all_vis_errs = []
@@ -520,6 +546,8 @@ def main():
         tot_fp += res["fp"]
         tot_fn += res["fn"]
         tot_vis += res["total_visible"]
+        tot_abs += res["absent_total"]
+        tot_abs_fp += res["absent_fp"]
         all_lats.extend(res["latencies"])
         all_tp_errs.extend(res["tp_errors"])
         all_vis_errs.extend(res["all_vis_errors"])
@@ -536,6 +564,7 @@ def main():
     mean_err = float(np.mean(all_vis_errs)) if all_vis_errs else 0.0
     median_err = float(np.median(all_vis_errs)) if all_vis_errs else 0.0
     tp_mean_err = float(np.mean(all_tp_errs)) if all_tp_errs else 0.0
+    bg_purity = ((tot_abs - tot_abs_fp) / tot_abs * 100.0) if tot_abs > 0 else 100.0
     tot_eval_steps = max(1, tot_local + tot_rescue)
     local_ratio = (tot_local / tot_eval_steps) * 100.0
 
@@ -551,6 +580,9 @@ def main():
         "fp": tot_fp,
         "fn": tot_fn,
         "total_visible": tot_vis,
+        "absent_total": tot_abs,
+        "absent_fp": tot_abs_fp,
+        "background_purity_pct": round(bg_purity, 4),
         "precision": round(precision, 4),
         "recall": round(recall, 4),
         "f1": round(f1, 4),

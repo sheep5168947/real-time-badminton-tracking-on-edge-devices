@@ -138,11 +138,13 @@ class RealtimeSmartCourtPipeline:
             engine_128_path=self.engine_128_path,
             engine_256_path=self.engine_256_path,
             t_track=0.20,
-            t_coarse=0.14,
-            t_verify=0.35,
+            t_coarse=0.02,
+            t_verify=0.375,
             max_miss=2,
             jump_gate=50.0,
-            require_ver=True,
+            vel_comp=0.062,
+            stationary_frames_thresh=9,
+            motion_mask_thresh=50,
             confirm_rescue=True,
         )
 

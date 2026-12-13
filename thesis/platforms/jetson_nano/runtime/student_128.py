@@ -127,8 +127,9 @@ def main():
         t_track=args.t_track,
         t_coarse=args.t_coarse,
         t_verify=args.t_verify,
-        adaptive_rescue=True,
-        vel_comp=0.30
+        vel_comp=0.062,
+        stationary_frames_thresh=9,
+        motion_mask_thresh=50,
     )
     
     # Warmup TRT Engines
