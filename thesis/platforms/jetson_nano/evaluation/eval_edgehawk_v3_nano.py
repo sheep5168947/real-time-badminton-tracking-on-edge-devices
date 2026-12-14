@@ -182,6 +182,7 @@ def run_realtime_clip(match_name, clip_name, video_path, gt_path, tracker, toler
     tol_tp = {t: 0 for t in TOLERANCES}
     tol_fp = {t: 0 for t in TOLERANCES}
     tp_errors = []
+    frame_rows = []
     first_gt_vis = None
     last_gt_vis = None
 
@@ -192,6 +193,10 @@ def run_realtime_clip(match_name, clip_name, video_path, gt_path, tracker, toler
         gx = gt_dict[fid]["x"]
         gy = gt_dict[fid]["y"]
         pred = predictions.get(fid, None)
+        px = pred[0] if pred is not None else -1.0
+        py = pred[1] if pred is not None else -1.0
+        err_val = math.hypot(px - gx, py - gy) if (pred is not None and gvis == 1) else -1.0
+        frame_rows.append((match_name, clip_name, fid, gvis, gx, gy, round(px, 2), round(py, 2), round(err_val, 2)))
 
         if gvis == 1:
             total_vis += 1
@@ -263,6 +268,7 @@ def run_realtime_clip(match_name, clip_name, video_path, gt_path, tracker, toler
         "rally_start_delay": start_delay,
         "rally_ended": len(rally_ends) > 0,
         "dead_ball_frames": dead_ball_frames,
+        "frame_rows": frame_rows,
     }
 
 
@@ -284,8 +290,11 @@ def main():
     parser.add_argument("--stationary_frames", type=int, default=9)
     parser.add_argument("--rally_end_absent", type=int, default=30)
     parser.add_argument("--confirm_rescue", type=int, default=1)
-    parser.add_argument("--enable_top2", type=int, default=1)
+    parser.add_argument("--enable_top2", type=int, default=0)
     parser.add_argument("--enable_static_fsm", type=int, default=1)
+    parser.add_argument("--enable_global_rescue", type=int, default=1)
+    parser.add_argument("--enable_secondary_ver", type=int, default=1)
+    parser.add_argument("--dump_frames_csv", default="")
     parser.add_argument("--tolerance", type=float, default=15.0)
     parser.add_argument("--max_clips", type=int, default=0)
     parser.add_argument("--out_json", default="")
@@ -311,6 +320,8 @@ def main():
         confirm_rescue=bool(args.confirm_rescue),
         enable_top2=bool(args.enable_top2),
         enable_static_fsm=bool(args.enable_static_fsm),
+        enable_global_rescue=bool(args.enable_global_rescue),
+        enable_secondary_ver=bool(args.enable_secondary_ver),
     )
     tracker.warmup(15)
 
@@ -329,9 +340,12 @@ def main():
     start_delays = []
     end_detected = 0
     tot_dead_ball_frames = 0
+    all_frame_rows = []
 
     for mname, cname, vpath, gpath in clips:
         res = run_realtime_clip(mname, cname, vpath, gpath, tracker, tolerance=args.tolerance)
+        if args.dump_frames_csv:
+            all_frame_rows.extend(res["frame_rows"])
         tot_ing += res["ingested"]
         tot_drop += res["dropped"]
         tot_proc += res["processed"]
@@ -468,6 +482,15 @@ def main():
             "enable_static_fsm": bool(args.enable_static_fsm),
         },
     }
+
+    if args.dump_frames_csv:
+        csv_dir = os.path.dirname(args.dump_frames_csv)
+        if csv_dir and not os.path.exists(csv_dir):
+            os.makedirs(csv_dir)
+        with open(args.dump_frames_csv, "w", newline="", encoding="utf-8") as cf:
+            w = csv.writer(cf)
+            w.writerow(["match", "clip", "fid", "gt_vis", "gt_x", "gt_y", "pred_x", "pred_y", "err_px"])
+            w.writerows(all_frame_rows)
 
     if args.out_json:
         out_dir = os.path.dirname(args.out_json)

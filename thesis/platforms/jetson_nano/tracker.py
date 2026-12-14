@@ -176,6 +176,8 @@ class HierarchicalEdgeTracker:
         confirm_rescue=True,
         enable_top2=False,
         enable_static_fsm=True,
+        enable_global_rescue=True,
+        enable_secondary_ver=True,
     ):
         self.t_track = float(t_track)
         self.t_local_strong = float(t_local_strong)
@@ -190,6 +192,8 @@ class HierarchicalEdgeTracker:
         self.confirm_rescue = bool(confirm_rescue)
         self.enable_top2 = bool(enable_top2)
         self.enable_static_fsm = bool(enable_static_fsm)
+        self.enable_global_rescue = bool(enable_global_rescue)
+        self.enable_secondary_ver = bool(enable_secondary_ver)
 
         self.trt_128 = FastTRTModel(engine_128_path)
         self.trt_256 = FastTRTModel(engine_256_path)
@@ -433,13 +437,33 @@ class HierarchicalEdgeTracker:
         # =========================================================================
         # Stage 2: Dedicated Global Radar + Top-K Native 128x128 Verification
         # =========================================================================
-        if not local_success:
+        if (not local_success) and (not self.enable_global_rescue):
+            # Stage 0 ablation: Pure 128x128 Local ROI anchored at last position (or court center)
+            if was_lost:
+                dx, dy, conf = self._run_local_128(self.last_x, self.last_y)
+                engine_str = "128x128"
+                if conf >= self.t_local_strong:
+                    self.last_x, self.last_y = dx, dy
+                    self.last_det_fid = target_mid_fid
+                    self.vx, self.vy = 0.0, 0.0
+                    self.is_lost = False
+                    self.miss_count = 0
+                    pred_pt_512 = (dx, dy)
+                    pred_pt_orig = (dx * scale_w, dy * scale_h)
+                    conf_out = conf
+                    mode_str = "LOCAL_TRACK"
+            else:
+                self.miss_count += 1
+                if self.miss_count >= self.max_miss:
+                    self.is_lost = True
+                    self.vx, self.vy = 0.0, 0.0
+        elif not local_success:
             out_global = self._run_global_radar()
             glb_tag = "{}x{}".format(self.global_w, self.global_h)
             engine_str = ("128+" + glb_tag) if not was_lost else glb_tag
 
             # Latency-aware Top-2 guard: allow Top-2 whenever worst-case stays < 33.3 ms
-            allow_top2 = self.enable_top2 and (was_lost or self.global_w <= 256)
+            allow_top2 = self.enable_top2 and self.enable_secondary_ver and (was_lost or self.global_w <= 256)
             max_k = 2 if allow_top2 else 1
 
             verified = False
@@ -455,6 +479,13 @@ class HierarchicalEdgeTracker:
                 sgx, sgy = subpixel_centroid(work_hm, gx, gy, win=2)
                 cand_x = float(sgx) * self.sx_global_to_512
                 cand_y = float(sgy) * self.sy_global_to_288
+
+                if not self.enable_secondary_ver:
+                    verified = True
+                    fine_x, fine_y = cand_x, cand_y
+                    conf_ver = c_coarse
+                    conf_coarse = c_coarse
+                    break
 
                 fx, fy, c_ver = self._run_local_128(cand_x, cand_y)
                 engine_str += "+128_ver" if k == 0 else "+128_ver2"
